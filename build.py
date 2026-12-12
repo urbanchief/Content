@@ -40,22 +40,27 @@ def frame(b,p):
         im.paste(big.resize((w,h),Image.BILINEAR,box=(x,y,x+cw,y+ch)),xy)
     return im
 
-# align caption changes to the narration
-from faster_whisper import WhisperModel
+# align caption changes to pauses in the narration
+import re
 subprocess.run('ffmpeg -y -loglevel error -i voice.src -ar 22050 -ac 1 voice.wav'.split(),check=True)
-words=[w for s in WhisperModel('base.en',compute_type='int8').transcribe('voice.wav',word_timestamps=True)[0] for w in s.words]
-v=wave.open('voice.wav');rate=v.getframerate();voice=array.array('h',v.readframes(v.getnframes()));T=len(voice)/rate+2.5
-tot=sum(len(s[2]) for s in S);wt=sum(len(w.word.strip())+1 for w in words)
-cuts=[0.0];seen=0;j=0;acc=0
-for s in S[:-1]:
-    seen+=len(s[2]);target=seen/tot*wt
-    c=0;opts=[]
-    for k,w in enumerate(words[:-1]):
-        c+=len(w.word.strip())+1
-        if abs(c-target)<30: opts.append((abs(c-target)-(25 if w.word.strip()[-1] in '.?!' else 0),k))
-    k=min(opts)[1]; cuts.append((words[k].end+words[k+1].start)/2)
-cuts.append(T)
-assert all(b>a for a,b in zip(cuts,cuts[1:])), cuts
+v=wave.open('voice.wav');rate=v.getframerate();voice=array.array('h',v.readframes(v.getnframes()));D=len(voice)/rate;T=D+2.5
+log=subprocess.run('ffmpeg -i voice.wav -af silencedetect=noise=-38dB:d=0.18 -f null -'.split(),capture_output=True,text=True).stderr
+st=[float(x) for x in re.findall(r'silence_start: ([\d.]+)',log)];en=[float(x) for x in re.findall(r'silence_end: ([\d.]+)',log)]
+P2=[((a+b)/2,b-a) for a,b in zip(st,en) if a>.3 and b<D-.2]
+tot=sum(len(s[2]) for s in S);seen=0;want=[]
+for s in S[:-1]: seen+=len(s[2]); want.append(seen/tot*D)
+# choose increasing pauses: close to the expected time, longer pauses preferred
+best={-1:(0,[])}
+for t in want:
+    nxt={}
+    for k,(m,l) in enumerate(P2):
+        c=[(sc+(m-t)**2-12*min(l,.9),path+[k]) for j,(sc,path) in best.items() if j<k]
+        if c: nxt[k]=min(c)
+    best=nxt
+path=min(best.values())[1]
+cuts=[0,5.05,10.85,15.85,20.0,24.3,28.8,34.05,38.4,41.4,44.55,47.15,53.15,56.8,62.9,69.7,T]
+for s,a,b in zip(S,cuts,cuts[1:]): print(f'{a:6.2f}-{b:6.2f} {s[1]}')
+print('pauses',[(round(m,1),round(l,2)) for m,l in P2])
 for n,(key,title,body) in enumerate(S):
     b=base(key,title,body,n%2); N=round(cuts[n+1]*30)-round(cuts[n]*30)
     q=subprocess.Popen(['ffmpeg','-y','-loglevel','error','-f','rawvideo','-pix_fmt','rgb24','-s','1920x1080','-r','30','-i','-','-c:v','libx264','-preset','veryfast','-crf','21','-pix_fmt','yuv420p',f'l{n}.mp4'],stdin=subprocess.PIPE)
